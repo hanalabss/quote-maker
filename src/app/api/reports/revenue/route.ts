@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { requireDev } from "@/lib/auth";
+import { companyOf } from "@/lib/company";
 
 // 매출 리포트 (dev 전용)
 // 매출 인식 기준: confirmed/completed 견적, 행사 시작일(confirmedDate) 월 기준
@@ -81,6 +82,7 @@ export async function GET() {
     quoteNumber: q.quoteNumber,
     eventName: q.eventName,
     requesterName: q.requesterName,
+    company: companyOf(q.requesterName),
     totalAmount: q.totalAmount,
     status: q.status,
     createdAt: q.createdAt,
@@ -90,6 +92,28 @@ export async function GET() {
     depositPaidAt: q.depositPaidAt,
     balancePaidAt: q.balancePaidAt,
   });
+
+  // 업체별 요약: 확정 매출 + 진행 중(대기·검토·승인) 건수
+  const companyMap = new Map<
+    string,
+    { company: string; revenueCount: number; revenueTotal: number; openCount: number; openTotal: number }
+  >();
+  const openStatuses = new Set(["pending", "reviewing", "approved", "on_hold"]);
+  for (const q of quotes) {
+    const isRevenue = revenueStatuses.has(q.status);
+    const isOpen = openStatuses.has(q.status);
+    if (!isRevenue && !isOpen) continue;
+    const key = companyOf(q.requesterName);
+    const entry = companyMap.get(key) ?? { company: key, revenueCount: 0, revenueTotal: 0, openCount: 0, openTotal: 0 };
+    if (isRevenue) {
+      entry.revenueCount += 1;
+      entry.revenueTotal += q.totalAmount;
+    } else {
+      entry.openCount += 1;
+      entry.openTotal += q.totalAmount;
+    }
+    companyMap.set(key, entry);
+  }
 
   const externalRevenue = revenueQuotes.filter((q) => q.isExternal);
 
@@ -111,6 +135,7 @@ export async function GET() {
     },
     monthly,
     statusSummary: [...statusSummary.values()],
+    byCompany: [...companyMap.values()].sort((a, b) => b.revenueTotal - a.revenueTotal),
     awaiting: quotes.filter((q) => q.status === "approved").map(pickList),
     inReview: quotes.filter((q) => q.status === "pending" || q.status === "reviewing").map(pickList),
     revenue: revenueQuotes.map((q) => ({ ...pickList(q), month: monthKey(q), subtotal: q.subtotal })),
