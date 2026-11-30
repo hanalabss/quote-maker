@@ -11,6 +11,7 @@ interface QuoteRow {
   quoteNumber: string;
   eventName: string;
   requesterName: string;
+  company: string;
   totalAmount: number;
   status: string;
   createdAt: string;
@@ -41,6 +42,7 @@ interface ReportData {
   };
   monthly: { month: string; total: number; subtotal: number; count: number; external: number }[];
   statusSummary: { status: string; count: number; total: number; externalCount: number }[];
+  byCompany: { company: string; revenueCount: number; revenueTotal: number; openCount: number; openTotal: number }[];
   awaiting: QuoteRow[];
   inReview: QuoteRow[];
   revenue: QuoteRow[];
@@ -68,6 +70,8 @@ export default function ReportsPage() {
   const [data, setData] = useState<ReportData | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [yearFilter, setYearFilter] = useState<string>("all");
+  const [companyFilter, setCompanyFilter] = useState<string>("all");
+  const [monthFilter, setMonthFilter] = useState<string>("all");
   const { user, isDev } = useAuth();
 
   useEffect(() => {
@@ -97,8 +101,32 @@ export default function ReportsPage() {
   const thisMonth = new Date().toISOString().slice(0, 7);
   const thisMonthEntry = data.monthly.find((m) => m.month === thisMonth);
   const years = [...new Set(data.monthly.map((m) => m.month.slice(0, 4)))].sort();
+  // 업체 필터: 월별 차트와 매출 내역에 적용 (KPI 는 전체 기준 유지)
+  const filteredRevenue =
+    companyFilter === "all" ? data.revenue : data.revenue.filter((q) => q.company === companyFilter);
+  const monthlySource =
+    companyFilter === "all"
+      ? data.monthly
+      : (() => {
+          const map = new Map<string, { month: string; total: number; subtotal: number; count: number; external: number }>();
+          for (const q of filteredRevenue) {
+            const key = q.month || "";
+            const e = map.get(key) ?? { month: key, total: 0, subtotal: 0, count: 0, external: 0 };
+            e.total += q.totalAmount;
+            e.subtotal += q.subtotal ?? 0;
+            e.count += 1;
+            if (q.isExternal) e.external += q.totalAmount;
+            map.set(key, e);
+          }
+          return [...map.values()].sort((a, b) => a.month.localeCompare(b.month));
+        })();
   const chartMonths =
-    yearFilter === "all" ? data.monthly : data.monthly.filter((m) => m.month.startsWith(yearFilter));
+    yearFilter === "all" ? monthlySource : monthlySource.filter((m) => m.month.startsWith(yearFilter));
+  // 매출 내역은 업체 + 행사월로 한 번 더 거른다
+  const revenueMonths = [...new Set(data.revenue.map((q) => q.month || ""))].filter(Boolean).sort().reverse();
+  const tableRevenue =
+    monthFilter === "all" ? filteredRevenue : filteredRevenue.filter((q) => q.month === monthFilter);
+  const filteredTotal = tableRevenue.reduce((s, q) => s + q.totalAmount, 0);
   const maxMonthly = Math.max(...chartMonths.map((m) => m.total), 1);
   const inReviewTotal = data.inReview.reduce((s, q) => s + q.totalAmount, 0);
 
@@ -180,8 +208,23 @@ export default function ReportsPage() {
       {/* 월별 매출 차트 (자체/외주 스택) */}
       <div className="bg-white rounded-xl border p-5">
         <div className="flex items-center justify-between mb-4">
-          <h3 className="font-medium">월별 확정 매출</h3>
+          <h3 className="font-medium">
+            월별 확정 매출{companyFilter !== "all" && <span className="text-gray-500 font-normal"> · {companyFilter}</span>}
+          </h3>
           <div className="flex items-center gap-3">
+            <select
+              value={companyFilter}
+              onChange={(e) => setCompanyFilter(e.target.value)}
+              className="text-xs border rounded-lg px-2 py-1 bg-white text-gray-600 outline-none"
+              aria-label="업체 필터"
+            >
+              <option value="all">전체 업체</option>
+              {data.byCompany.map((c) => (
+                <option key={c.company} value={c.company}>
+                  {c.company}
+                </option>
+              ))}
+            </select>
             {data.totals.externalCount > 0 && (
               <div className="flex items-center gap-2.5 text-[11px] text-gray-500">
                 <span className="flex items-center gap-1">
@@ -308,16 +351,89 @@ export default function ReportsPage() {
         </div>
       </div>
 
+      {/* 업체별 현황 */}
+      <div className="bg-white rounded-xl border p-5">
+        <h3 className="font-medium mb-3">업체별 현황</h3>
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm min-w-[480px]">
+            <thead>
+              <tr className="text-xs text-gray-400 border-b">
+                <th className="text-left font-medium py-1.5">업체</th>
+                <th className="text-right font-medium py-1.5">확정 건수</th>
+                <th className="text-right font-medium py-1.5">확정 매출(VAT포함)</th>
+                <th className="text-right font-medium py-1.5">진행 중</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y">
+              {data.byCompany.map((c) => (
+                <tr
+                  key={c.company}
+                  onClick={() => setCompanyFilter(companyFilter === c.company ? "all" : c.company)}
+                  className={`cursor-pointer hover:bg-gray-50 ${companyFilter === c.company ? "bg-blue-50" : ""}`}
+                >
+                  <td className="py-1.5">{c.company}</td>
+                  <td className="py-1.5 text-right tabular-nums">{c.revenueCount}</td>
+                  <td className="py-1.5 text-right tabular-nums font-medium">{formatKRW(c.revenueTotal)}원</td>
+                  <td className="py-1.5 text-right tabular-nums text-gray-500">
+                    {c.openCount > 0 ? `${c.openCount}건 · ${formatKRW(c.openTotal)}원` : "-"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="text-[11px] text-gray-400 mt-2">행을 누르면 위 차트와 아래 매출 내역이 그 업체로 걸러집니다. 진행 중 = 검토 대기·검토중·승인·보류</p>
+      </div>
+
       {/* 매출 내역 테이블 */}
       <div className="bg-white rounded-xl border p-5">
-        <h3 className="font-medium mb-3">확정 매출 내역 ({data.revenue.length}건)</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+          <h3 className="font-medium">
+            확정 매출 내역 ({tableRevenue.length}건)
+            {(companyFilter !== "all" || monthFilter !== "all") && (
+              <span className="text-gray-500 font-normal">
+                {" "}· {companyFilter !== "all" ? companyFilter : "전체 업체"}
+                {monthFilter !== "all" && ` · ${monthFilter} 행사`} · {formatKRW(filteredTotal)}원
+              </span>
+            )}
+          </h3>
+          <div className="flex items-center gap-2">
+            <select
+              value={companyFilter}
+              onChange={(e) => setCompanyFilter(e.target.value)}
+              className="text-xs border rounded-lg px-2 py-1 bg-white text-gray-600 outline-none"
+              aria-label="매출 내역 업체 필터"
+            >
+              <option value="all">전체 업체</option>
+              {data.byCompany.map((c) => (
+                <option key={c.company} value={c.company}>
+                  {c.company}
+                </option>
+              ))}
+            </select>
+            <select
+              value={monthFilter}
+              onChange={(e) => setMonthFilter(e.target.value)}
+              className="text-xs border rounded-lg px-2 py-1 bg-white text-gray-600 outline-none"
+              aria-label="행사월 필터"
+            >
+              <option value="all">전체 월</option>
+              {revenueMonths.map((m) => (
+                <option key={m} value={m}>
+                  {m} 행사
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
         <div className="overflow-x-auto">
           <table className="w-full text-sm min-w-[560px]">
             <thead>
               <tr className="text-xs text-gray-400 border-b">
-                <th className="text-left font-medium py-1.5">월</th>
+                <th className="text-left font-medium py-1.5">행사월</th>
                 <th className="text-left font-medium py-1.5">견적번호</th>
                 <th className="text-left font-medium py-1.5">행사명</th>
+                <th className="text-left font-medium py-1.5">업체</th>
                 <th className="text-left font-medium py-1.5">상태</th>
                 <th className="text-center font-medium py-1.5">입금</th>
                 <th className="text-right font-medium py-1.5">공급가</th>
@@ -325,7 +441,7 @@ export default function ReportsPage() {
               </tr>
             </thead>
             <tbody className="divide-y">
-              {data.revenue
+              {tableRevenue
                 .slice()
                 .sort((a, b) => (b.month || "").localeCompare(a.month || ""))
                 .map((q) => (
@@ -344,6 +460,7 @@ export default function ReportsPage() {
                         </span>
                       )}
                     </td>
+                    <td className="py-1.5 text-xs text-gray-500 whitespace-nowrap">{q.company}</td>
                     <td className="py-1.5 text-xs text-gray-500">{STATUS_LABELS[q.status] || q.status}</td>
                     <td className="py-1.5 text-center whitespace-nowrap">
                       <span
